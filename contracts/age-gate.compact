@@ -1,0 +1,82 @@
+// Reference circuit for the intended Midnight side. Compiled with Compact
+// 0.36.1, but not exercised by a transaction. It uses Jubjub credentials, unlike the Node
+// Ed25519 teaching demo; the two formats are not interoperable.
+pragma language_version 0.28;
+import CompactStandardLibrary;
+
+export ledger adminCommitment: Bytes<32>;
+// Ledger state is public. An issuer key or revoked ID in these sets is visible
+// to everyone; a credential ID disclosed during presentation is linkable.
+export ledger trustedIssuers: Set<JubjubPoint>;
+export ledger revokedCredentials: Set<Bytes<32>>;
+export ledger acceptedCount: Counter;
+
+struct AgeCredential {
+  id: Bytes<32>;
+  birthTime: Uint<64>;
+  expiresAt: Uint<64>;
+  holderCommitment: Bytes<32>;
+  issuerKey: JubjubPoint;
+  signature: JubjubSchnorrSignature;
+}
+
+// Witnesses are supplied by the caller's local private state during proving.
+// They are not trustworthy by themselves: the assertions below constrain them.
+witness adminSecret(): Bytes<32>;
+witness holderSecret(): Bytes<32>;
+witness ageCredential(): AgeCredential;
+
+circuit adminHash(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "age-gate:admin:v1"), secret]);
+}
+
+circuit holderHash(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "age-gate:holder:v1"), secret]);
+}
+
+constructor() {
+  // Store only the admin secret's commitment on chain. Management calls must
+  // prove knowledge of the same secret before changing trust or status.
+  adminCommitment = disclose(adminHash(adminSecret()));
+}
+
+export circuit trustIssuer(key: JubjubPoint): [] {
+  assert(adminCommitment == disclose(adminHash(adminSecret())), "admin only");
+  trustedIssuers.insert(disclose(key));
+}
+
+export circuit removeIssuer(key: JubjubPoint): [] {
+  assert(adminCommitment == disclose(adminHash(adminSecret())), "admin only");
+  trustedIssuers.remove(disclose(key));
+}
+
+export circuit revoke(id: Bytes<32>): [] {
+  assert(adminCommitment == disclose(adminHash(adminSecret())), "admin only");
+  revokedCredentials.insert(disclose(id));
+}
+
+export circuit proveAdult(asOf: Uint<64>): [] {
+  const credential = ageCredential();
+  // Chain block time prevents a caller from claiming a future age-check date.
+  // Expiry is checked against block time separately, so backdating cannot
+  // revive an expired credential.
+  assert(blockTimeGte(disclose(asOf)), "as-of time is in the future");
+  assert(trustedIssuers.member(disclose(credential.issuerKey)), "untrusted issuer");
+  assert(!revokedCredentials.member(disclose(credential.id)), "revoked credential");
+  assert(blockTimeLt(disclose(credential.expiresAt)), "expired credential");
+  assert(credential.holderCommitment == holderHash(holderSecret()), "wrong holder");
+
+  // The issuer must sign every field that affects acceptance. The verification
+  // key is supplied separately but is constrained by the public trust set.
+  const message: Vector<4, Field> = [
+    credential.birthTime as Field,
+    credential.expiresAt as Field,
+    degradeToTransient(credential.holderCommitment),
+    degradeToTransient(credential.id),
+  ];
+  assert(jubjubSchnorrVerify<4>(message, credential.signature, credential.issuerKey), "invalid issuer signature");
+  // This predicate sees the private birth time. The network verifies the proof
+  // without receiving that value; acceptedCount is the public result.
+  assert(asOf >= credential.birthTime + 568036800, "under 18");
+  acceptedCount.increment(1);
+}
