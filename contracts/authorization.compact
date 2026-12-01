@@ -1,0 +1,46 @@
+// Private OTP attestation. Issuance contains no service request data.
+pragma language_version 0.28;
+import CompactStandardLibrary;
+
+export ledger smsIssuer: JubjubPoint;
+export ledger emailIssuer: JubjubPoint;
+export ledger usedNullifiers: Set<Bytes<32>>;
+export ledger acceptedSms: Set<Bytes<32>>;
+export ledger acceptedEmail: Set<Bytes<32>>;
+
+struct OtpCredential {
+  channel: Field; // 1 = SMS, 2 = email
+  serial: Field;
+  holderCommitment: Bytes<32>;
+  expiresAt: Uint<64>;
+  signature: JubjubSchnorrSignature;
+}
+
+witness credential(): OtpCredential;
+witness holderSecret(): Field;
+
+constructor(sms: JubjubPoint, email: JubjubPoint) {
+  smsIssuer = disclose(sms);
+  emailIssuer = disclose(email);
+}
+
+export circuit authorize(requestId: Bytes<32>, channel: Field): [] {
+  const c = credential();
+  const secret = holderSecret();
+  assert(channel == 1 as Field || channel == 2 as Field, "unknown channel");
+  assert(c.channel == channel, "wrong channel");
+  assert(c.holderCommitment == persistentHash<Vector<2, Field>>([1 as Field, secret]), "wrong holder");
+  assert(blockTimeLt(disclose(c.expiresAt)), "expired credential");
+  const issuer = disclose(channel) == 1 as Field ? smsIssuer : emailIssuer;
+  const message: Vector<4, Field> = [c.channel, c.serial, degradeToTransient(c.holderCommitment), c.expiresAt as Field];
+  assert(jubjubSchnorrVerify<4>(message, c.signature, issuer), "bad issuer signature");
+  const n = persistentHash<Vector<2, Field>>([secret, c.serial]);
+  assert(!usedNullifiers.member(disclose(n)), "credential reused");
+  assert(!acceptedSms.member(disclose(requestId)) && !acceptedEmail.member(disclose(requestId)), "request reused");
+  usedNullifiers.insert(disclose(n));
+  if (disclose(channel) == 1 as Field) {
+    acceptedSms.insert(disclose(requestId));
+  } else {
+    acceptedEmail.insert(disclose(requestId));
+  }
+}

@@ -1,10 +1,15 @@
 {
-  "name": "midnight-credential-walkthrough",
+  "name": "midnight-auth-walkthrough",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "demo": "node src/demo.js",
-    "test": "node test/credential.test.js"
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@midnight-ntwrk/compact-runtime": "0.21.0"
   }
 }

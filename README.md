@@ -1,39 +1,42 @@
-# Trusted issuers and age claims on Midnight
+# One-file auth walkthrough
 
-This repository is an **executable explanation of credential issuance and verification**, plus a compiled Compact circuit for the private age check. The executable demo currently runs in Node; it does **not** generate or submit a zero-knowledge proof. Do not treat its `true` result as a Midnight chain verification.
-
-## Run the working part
-
-Requires Node 22 or later. There are no third-party dependencies.
+Read [src/demo.js](src/demo.js) from top to bottom. It puts the wallet, service,
+and issuer steps in one file, in the order they happen. The separate
+[Compact contract](contracts/authorization.compact) is the intended Midnight
+proof rule; Compact is a different language and cannot run inside the JS file.
 
 ```sh
-npm run demo
+npm ci
+npm run demo        # SMS
+npm run demo email  # email
 npm test
 ```
 
-The demo creates an issuer Ed25519 key pair and a holder Ed25519 key pair. The issuer signs a credential containing a credential ID, issuer key ID, holder key ID, birth day, and expiry day. The holder signs a fresh verifier challenge. The verifier checks the issuer signature, its trusted-issuer set, revocation set, expiry, holder signature, challenge, and age threshold.
+The five printed steps mean:
 
-The signed bytes are produced by [`signedBody`](src/credential.js): UTF-8 fields in a fixed order, each preceded by a four-byte big-endian length. `midnight-age-v1` is the domain and format version. Modifying any signed field invalidates the issuer signature. The issuer ID is SHA-256 of the DER-encoded public key, so swapping the supplied public key does not silently change identity.
+1. **Enroll:** wallet creates a service-specific key; service stores its public key.
+2. **Sign in:** wallet signs a new challenge with the same private key.
+3. **Issue:** SMS/email issuer sends an OTP and signs a credential after checking it.
+4. **Simulate proof:** JS checks the credential and adds a *receipt* to a `Set`.
+5. **Authorize:** service finds its request ID in that receipt set.
 
-This uses a simple public-key allowlist as its trust policy. A valid signature means a particular key signed the exact credential body. It does **not** establish that the issuer is honest about someone's birth date. The allowlist is the verifier's independent decision to accept assertions from that key. Removing a key removes trust in its credentials; adding a credential ID to `revokedIds` blocks that one credential. A verifiable credential here is an issuer-signed claim document, not an X.509 certificate or CA chain.
+A **receipt** here means “this request passed.” It contains the requested
+channel (`sms` or `email`) and the service's random request ID. It does not
+contain the phone number, email address, OTP, or credential. The demo's Set is
+only a stand-in for Midnight's public contract state. **This demo generates no
+ZK proof and submits no transaction.** Since all three parties run in one
+process, it also does not provide real privacy isolation. The issuer record and
+service result have no shared credential identifier, which illustrates the
+intended protocol, but end-to-end collusion resistance is not verified here.
 
-## Where the zero-knowledge proof belongs
+The issuer must know the phone number or email address to send the OTP. It
+does not see the service ID, request ID, or enrolled account key. The wallet
+keeps a secret and receives a credential signed by the issuer. The intended
+Compact circuit privately checks the signature and secret, then records the
+request ID and channel in public state. The service would check that confirmed
+state for its own pending request.
 
-On Midnight, the holder would feed the credential and holder secret to a Compact witness on their own machine. A Compact circuit would recompute the signed body, verify the issuer signature against a public trusted key, verify holder possession, check revocation and expiry against public ledger state, and assert `age >= 18`. The compiler produces proving and verifying keys. The holder's proof server creates a proof, and the chain verifies it using the contract's verifying key. The birth date and signatures need not be published. See [Midnight's private-contract guide](https://docs.midnight.network/guides/build-a-private-smart-contract) and [identity overview](https://docs.midnight.network/concepts/identity).
-
-[`contracts/age-gate.compact`](contracts/age-gate.compact) implements the circuit and ledger trust policy. It compiled successfully with Compact 0.36.1, including proving-key generation, but it has **not been deployed or called**. It uses Jubjub signatures, so the current Node Ed25519 credentials cannot be presented to it. The current Node verifier sees the birth date and offers no zero-knowledge privacy. A chain client, matching Jubjub issuer signer, and proof-server transaction integration remain necessary. Midnight's released credential packages use Jubjub Schnorr for their Compact proof checks; using those packages is the preferred direction for the chain integration.
-
-For a chain implementation, pin the Ledger 9 stack to [Compact 0.36.1, runtime 0.21.0, Midnight.js 5.0.1, wallet SDK 2.0.1, and proof server 9.0.2](https://docs.midnight.network/relnotes/ledger-9). The compiler was installed under `/tmp` for validation, and the compiled circuit generated proving assets. The official proof server 9.0.2 passed its `/health` check on Docker. No transaction or local proof was exercised.
-
-## Trust and privacy checklist
-
-| Check | Current Node demo | Intended Compact circuit |
-| --- | --- | --- |
-| Issuer signed exact claim | Ed25519 `verify` | Jubjub Schnorr verification |
-| Issuer trusted | `trustedIssuers` set | Public on-chain issuer-key set |
-| Holder owns credential | Fresh Ed25519 challenge response | Holder-secret or signature check in proof |
-| Not expired | Verifier-supplied `today` | Chain block-time predicate |
-| Not revoked | `revokedIds` set | Public on-chain status set |
-| Age at least 18 | Verifier reads birth date | Private predicate in proof |
-
-Credential IDs and revocation entries would be public and linkable if placed directly on chain. A production design needs a privacy-preserving status mechanism and a reviewed holder-binding and replay policy. Midnight's credential libraries explicitly leave issuer trust, status, and freshness policy to the application; [the identity documentation](https://docs.midnight.network/concepts/identity) describes that boundary.
+To make this a real Midnight implementation, wire the wallet to the local
+proof server and deploy the contract, then replace the demo's `receipts` Set
+with a confirmed contract-state lookup. The required matching versions are in
+Midnight's [Ledger 9 compatibility guide](https://docs.midnight.network/relnotes/ledger-9).
